@@ -1,8 +1,8 @@
 #!/bin/bash
 ## 作者: LeapYa
-## 修改时间: 2026-11-12
+## 修改时间: 2026-11-23
 ## 描述: POETIZE 博客系统全局管理命令
-## 版本: 1.13.10
+## 版本: 1.13.11
 
 # 定义颜色
 RED='\033[0;31m'
@@ -13,7 +13,7 @@ CYAN='\033[0;36m'
 NC='\033[0m' # No Color
 
 # 全局变量
-POETIZE_VERSION="1.13.10"
+POETIZE_VERSION="1.13.11"
 UPDATE_VERSION=""  # 升级到指定版本（空则使用最新稳定版本）
 USE_LATEST_TAG=true  # 是否使用最新稳定标签（false则使用main分支）
 EMBEDDED_CORE_DIR=""
@@ -475,9 +475,9 @@ emit_embedded_core_script() {
             cat <<'__POETIZE_EMBEDDED_DEPLOY_CORE_SH_2047F65599A6__'
 #!/bin/bash
 ## 作者: LeapYa
-## 修改时间: 2026-05-21
+## 修改时间: 2026-11-23
 ## 描述: 部署 POETIZE 博客系统安装脚本
-## 版本: 1.15.7
+## 版本: 1.15.8
 
 # 定义颜色
 RED='\033[0;31m'
@@ -5330,11 +5330,65 @@ restore_redis_service() {
 }
 
 
+# 按需向 Java 工程的 pom.xml 注入 MySQL 官方驱动
+# 背景：默认镜像只打包 MariaDB 驱动（mariadb-java-client），仅供内置/外部 MariaDB 使用；
+#       选择外部 MySQL 时驱动类名是 com.mysql.cj.jdbc.Driver，镜像里没有该驱动会导致
+#       CustomEnvironmentPostProcessor 启动时 Class.forName 失败。
+# 说明：驱动必须在构建镜像前写入 pom，Maven 打包时才会进入 fat jar；本函数幂等，可重复调用。
+ensure_mysql_jdbc_driver() {
+  local pom_file="poetize-server/poetry-web/pom.xml"
+
+  if [ ! -f "$pom_file" ]; then
+    warning "未找到 ${pom_file}，跳过 MySQL 驱动注入；若启动报找不到 com.mysql.cj.jdbc.Driver，请手动添加该依赖"
+    return 1
+  fi
+
+  # 幂等：已存在则直接跳过，避免重复注入
+  if grep -q "<artifactId>mysql-connector-j</artifactId>" "$pom_file"; then
+    info "pom.xml 已包含 MySQL 驱动（mysql-connector-j），跳过注入"
+    return 0
+  fi
+
+  local tmp_file
+  tmp_file="$(mktemp)" || { warning "创建临时文件失败，跳过 MySQL 驱动注入"; return 1; }
+
+  if awk '
+    /^[[:space:]]*<\/dependencies>[[:space:]]*$/ && !done {
+      print "        <dependency>"
+      print "            <groupId>com.mysql</groupId>"
+      print "            <artifactId>mysql-connector-j</artifactId>"
+      print "            <scope>runtime</scope>"
+      print "        </dependency>"
+      done=1
+    }
+    { print }
+  ' "$pom_file" > "$tmp_file"; then
+    # 用重定向覆盖原文件（不改 inode），避免 sudo 下把 pom 的属主改成 root
+    if cat "$tmp_file" > "$pom_file"; then
+      success "已向 ${pom_file} 注入 MySQL 驱动（mysql-connector-j，版本由 Spring Boot BOM 管理）"
+      rm -f "$tmp_file"
+      return 0
+    else
+      warning "写入 ${pom_file} 失败（可能权限不足），请手动添加 MySQL 驱动依赖"
+      rm -f "$tmp_file"
+      return 1
+    fi
+  else
+    warning "解析 ${pom_file} 失败，跳过 MySQL 驱动注入"
+    rm -f "$tmp_file"
+    return 1
+  fi
+}
+
 # 更新应用服务的数据库连接配置
 update_db_connection_config() {
   if [ -n "$DB_HOST" ]; then
     # 使用外部数据库
     info "配置外部数据库连接..."
+    # 外部 MySQL 需要官方驱动，镜像默认只带 MariaDB 驱动，这里按需注入 pom（构建镜像时打包进 jar）
+    if [ "$DB_TYPE" = "mysql" ]; then
+      ensure_mysql_jdbc_driver
+    fi
     if [ -z "$RAG_ENABLED" ]; then
       if [ "$DB_TYPE" = "mysql" ]; then
         RAG_ENABLED="false"
@@ -11226,6 +11280,26 @@ main() {
     fi
   fi
 
+  # 更新模式安全门禁：原部署若为外部数据库，凭据文件丢失时不能默默退回内置 MariaDB。
+  # 否则随后的 interactive_configure_external_services 里 auto_confirm 会在 30 秒超时后
+  # 默认选中“使用本地 MariaDB”，把外部 MySQL 静默替换成内置库——典型的“更新成功”伪成功。
+  # 注意：db_credentials.txt 2025-07 才引入，早期版本可能本就没有；故仅在 .env 明确
+  # 指向外部库（DB_HOST 非内置容器名 mysql）时才中止，内置库老用户照常放行。
+  if [ "${POETIZE_UPDATE_MODE:-false}" = "true" ] && [ ! -f ".config/db_credentials.txt" ]; then
+    local _prev_db_host=""
+    if [ -f ".env" ]; then
+      # 内联解析：deploy-core.sh 由本 heredoc 单独执行，读不到主脚本层的 read_env_file_value
+      _prev_db_host=$(grep -E '^DB_HOST=' ".env" 2>/dev/null | tail -n 1 | cut -d'=' -f2- | tr -d '"' | tr -d "'" | tr -d '[:space:]')
+    fi
+    if [ -n "$_prev_db_host" ] && [ "$_prev_db_host" != "mysql" ]; then
+      error "更新模式下未找到 .config/db_credentials.txt，但 .env 显示原数据库为外部地址: ${_prev_db_host}"
+      error "继续执行会把原外部数据库静默替换为内置 MariaDB，已中止更新"
+      error "请从更新前打印的备份目录（/tmp/poetize_update_backup_*）恢复 .config 后重跑，或改用全新安装"
+      exit 1
+    fi
+    warning "更新模式下未找到数据库凭据文件，按内置 MariaDB 继续（原 .env 未指向外部库）"
+  fi
+
   # 检查是否有数据库配置文件?
   # 如果有
   #      -> 可能是迁移模式，也可能是外部数据库模式
@@ -11891,9 +11965,9 @@ __POETIZE_EMBEDDED_DEPLOY_CORE_SH_2047F65599A6__
             cat <<'__POETIZE_EMBEDDED_MIGRATE_CORE_SH_37F6586504B7__'
 #!/bin/bash
 ## 作者: LeapYa
-## 修改时间: 2026-09-03
+## 修改时间: 2026-11-23
 ## 描述: POETIZE 博客系统自动迁移脚本
-## 版本: 1.5.3
+## 版本: 1.5.4
 
 # 定义颜色
 RED='\033[0;31m'
@@ -13306,9 +13380,28 @@ execute_sql_scripts_on_target() {
             exit 1
         fi
         
-        # 等待数据库容器启动
-        echo \"INFO: 等待数据库容器启动...\"
-        sleep 15
+        # 等待数据库容器启动：轮询就绪，最多 180 秒。
+        # 首次迁移时本地库要初始化并导入 poetry.sql，固定 sleep 15 常常不够，
+        # 会导致后续增量 SQL 被跳过（迁移伪成功），故改为探测 SELECT 1。
+        echo \"INFO: 等待数据库容器启动（最多 180 秒）...\"
+        _expect_container=\"poetize-mariadb\"
+        if [[ \"$extract_dir\" == *\"-blog\"* ]]; then
+            _expect_container=\"poetize-mariadb-\$(echo \"$extract_dir\" | sed 's/.*-blog/blog/')\"
+        fi
+        db_ready=false
+        for _i in \$(seq 1 90); do
+            if sudo docker ps --format \"{{.Names}}\" | grep -q \"^\$_expect_container\$\" \
+               && sudo docker exec \"\$_expect_container\" mariadb -u root -p\"\$db_root_password\" -e \"SELECT 1\" >/dev/null 2>&1; then
+                db_ready=true
+                echo \"INFO: 数据库已就绪（约 \$((_i * 2)) 秒）\"
+                break
+            fi
+            sleep 2
+        done
+        if [ \"\$db_ready\" != \"true\" ]; then
+            echo \"ERROR: 数据库容器 \$_expect_container 在 180 秒内未就绪，终止迁移（增量 SQL 未执行）\"
+            exit 1
+        fi
         
         # 根据项目目录名确定对应的MariaDB容器名
         mariadb_container=\"\"
@@ -13460,8 +13553,9 @@ execute_sql_scripts_on_target() {
         success "新增SQL脚本执行成功"
     else
         save_state "$STEP_EXECUTE_SQL" "failed"
-        warning "新增SQL脚本执行失败，但系统仍可正常使用"
-        # 不要退出，因为这不是致命错误
+        error "增量 SQL 脚本未执行，迁移未完整完成（继续运行会导致表结构落后、功能异常）"
+        error "请修复数据库连接后重跑迁移：已完成步骤会自动跳过，本步骤会重试"
+        exit 1
     fi
 }
 

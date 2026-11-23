@@ -637,6 +637,7 @@ public class PrerenderEngine {
                 + "      html.loaded #prerender-container { display: none; }\n"
                 + "      html:not(.loaded) #prerender-container { position: absolute; top: 0; left: 0; width: 100%; z-index: 9999; }\n"
                 + "      html:not(.loaded) #app { visibility: hidden; }\n"
+                + "      html:not(.loaded) .prerender-hidden { display: none; }\n"
                 + "      html.loaded #app { visibility: visible; opacity: 1; transition: opacity 0.3s ease-in-out; }\n"
                 + "      .article-detail, .home-prerender, .favorite-prerender, .favorites-prerender, .friends-prerender, .sort-prerender, .sort-list-prerender {\n"
                 + "        min-height: 200px; position: relative; opacity: 1; transform: translateY(0); animation: fadeIn 0.5s ease-in-out;\n"
@@ -651,7 +652,7 @@ public class PrerenderEngine {
                 + "      @keyframes shimmer { 0% { transform: translateX(-100%); } 100% { transform: translateX(100%); } }\n"
                 + "      @media (max-width: 768px) { .article-detail, .home-prerender, .favorite-prerender, .favorites-prerender, .friends-prerender, .sort-prerender, .sort-list-prerender { min-height: 150px; padding: 1rem; } }\n"
                 + "    </style>\n"
-                + "  <noscript><style>html #app{visibility:visible!important;opacity:1!important}</style></noscript>";
+                + "  <noscript><style>html #app{visibility:visible!important;opacity:1!important}html .prerender-hidden{display:block!important}</style></noscript>";
     }
 
     private String reorderWebpackCss(String html) {

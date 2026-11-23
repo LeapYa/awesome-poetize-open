@@ -540,7 +540,7 @@ public class PrerenderService {
     public void renderPrivacyPage() {
         renderSimplePageWithTitle("privacy", "privacy", "隐私政策 - " + getSiteName(getWebInfo()), "了解我们如何保护您的个人隐私信息",
                 "隐私政策,隐私保护,个人信息",
-                "<div class=\"privacy-prerender\"><div class=\"privacy-hero\"><h1>隐私政策</h1><p>了解我们如何保护您的个人隐私信息</p></div><div class=\"privacy-content\"><p>我们重视您的隐私，并致力于保护您的个人信息安全。</p><p>详细的隐私政策内容将在页面加载完成后显示。</p></div></div>",
+                "<div class=\"privacy-prerender\"><div class=\"privacy-hero\"><h1>隐私政策</h1><p>了解我们如何保护您的个人隐私信息</p></div><div class=\"privacy-content\"><p>我们重视您的隐私，并致力于保护您的个人信息安全。</p><p class=\"prerender-hidden\">详细的隐私政策内容将在页面加载完成后显示。</p></div></div>",
                 "article");
     }
 
@@ -733,7 +733,10 @@ public class PrerenderService {
     }
 
     private void renderPlaceholderPage(String route, String pageType, String heading, String description, String keywordSuffix, String content) {
-        renderSimplePageWithTitle(route, pageType, heading + " - " + getSiteName(getWebInfo()), description, keywordSuffix + "," + getSiteName(getWebInfo()), content, "website", "noindex, follow");
+        // 占位内容保留在 HTML 中供爬虫读取，但通过 .prerender-hidden 对用户隐藏，
+        // 避免 Vue 渲染前闪现“内容将在页面加载完成后显示”这类文案
+        String hiddenContent = "<div class=\"prerender-hidden\">" + content + "</div>";
+        renderSimplePageWithTitle(route, pageType, heading + " - " + getSiteName(getWebInfo()), description, keywordSuffix + "," + getSiteName(getWebInfo()), hiddenContent, "website", "noindex, follow");
     }
 
     private void renderSimplePageWithTitle(String route, String pageType, String title, String description, String keywords, String content, String ogType) {

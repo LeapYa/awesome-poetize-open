@@ -16,6 +16,7 @@
         <el-date-picker
           :model-value="newsTime"
           type="datetime"
+          value-format="YYYY-MM-DD HH:mm:ss"
           placeholder="Select date and time"
           @update:model-value="emit('update:newsTime', $event)"
         >
@@ -28,9 +29,9 @@
 </template>
 
 <script setup>
-import { defineAsyncComponent } from 'vue'
+import { defineAsyncComponent, onMounted } from 'vue'
 
-defineProps({
+const props = defineProps({
   modelValue: {
     type: Boolean,
     default: false,
@@ -44,4 +45,18 @@ defineProps({
 const emit = defineEmits(['update:modelValue', 'update:newsTime', 'submit-comment'])
 
 const commentBox = defineAsyncComponent(() => import('../comment/commentBox'))
+
+const pad = (value) => String(value).padStart(2, '0')
+
+// 弹窗打开时默认填入当前时间，避免用户每次手动选择
+onMounted(() => {
+  if (!props.newsTime) {
+    const now = new Date()
+    emit(
+      'update:newsTime',
+      `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ` +
+        `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`
+    )
+  }
+})
 </script>

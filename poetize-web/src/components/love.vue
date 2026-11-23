@@ -470,7 +470,7 @@
                       <div>
                         <el-date-picker
                           v-model="userLove.timing"
-                          value-format="yyyy-MM-dd HH:mm:ss"
+                          value-format="YYYY-MM-DD HH:mm:ss"
                           type="datetime"
                           align="center"
                           placeholder="选择计时时间"
@@ -492,7 +492,7 @@
                       <div>
                         <el-date-picker
                           v-model="userLove.countdownTime"
-                          value-format="yyyy-MM-dd HH:mm:ss"
+                          value-format="YYYY-MM-DD HH:mm:ss"
                           type="datetime"
                           align="center"
                           placeholder="选择倒计时时间"
@@ -726,10 +726,19 @@ export default {
       this.$http
         .post(this.$constant.baseURL + '/family/saveFamily', this.userLove)
         .then((res) => {
+          const userType = this.mainStore.currentUser && this.mainStore.currentUser.userType
+          const isAdmin = userType === 0 || userType === 1
           this.$message({
             type: 'success',
-            message: '提交成功，待管理员审核！',
+            message: isAdmin ? '保存成功！' : '提交成功，待管理员审核！',
           })
+          if (isAdmin) {
+            // 站长保存的即是默认表白墙，直接同步页面展示，无需刷新
+            this.love = { ...this.userLove }
+            this.adminLove = { ...this.userLove }
+            this.getLove()
+            this.countdown()
+          }
           this.userLove = {}
           this.loveDialogVisible = false
         })

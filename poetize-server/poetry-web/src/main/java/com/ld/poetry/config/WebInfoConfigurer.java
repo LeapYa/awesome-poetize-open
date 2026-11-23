@@ -11,6 +11,9 @@ public class WebInfoConfigurer implements WebMvcConfigurer {
     @Autowired
     private WebInfoHandlerInterceptor webInfoHandlerInterceptor;
 
+    @Autowired
+    private ImEnableInterceptor imEnableInterceptor;
+
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
         registry.addInterceptor(webInfoHandlerInterceptor)
@@ -46,5 +49,9 @@ public class WebInfoConfigurer implements WebMvcConfigurer {
                     "/api/webInfo/getUserIP",
                     "/api/track/**"
                 );
+
+        // 聊天室相关 HTTP 接口同样受 im.enable 开关控制（WebSocket 握手已单独校验）
+        registry.addInterceptor(imEnableInterceptor)
+                .addPathPatterns("/imChat*/**");
     }
 }

@@ -112,6 +112,11 @@ public class SysConfigController {
         
         boolean success = sysConfigService.saveOrUpdate(sysConfig);
 
+        // 清除单项配置缓存，确保 im.enable 等运行时开关变更后立即生效
+        if (success) {
+            cacheService.evictSysConfig(sysConfig.getConfigKey());
+        }
+
         // 公开配置变更后清除 bootstrap 聚合缓存，下次请求会回填最新值
         if (success && Integer.toString(PoetryEnum.SYS_CONFIG_PUBLIC.getCode())
                 .equals(sysConfig.getConfigType())) {
@@ -158,6 +163,11 @@ public class SysConfigController {
         SysConfig config = sysConfigService.getById(id);
         if (config != null) {
             boolean success = sysConfigService.removeById(id);
+
+            // 清除单项配置缓存，避免已删除配置继续被运行时开关读取
+            if (success) {
+                cacheService.evictSysConfig(config.getConfigKey());
+            }
 
             // 公开配置删除后清除 bootstrap 聚合缓存，下次请求会回填最新值
             if (success && Integer.toString(PoetryEnum.SYS_CONFIG_PUBLIC.getCode())

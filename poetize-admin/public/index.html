@@ -5,8 +5,12 @@
     <meta http-equiv="X-UA-Compatible" content="IE=edge">
     <meta name="viewport" content="width=device-width,initial-scale=1.0">
     
-    <!-- 阻止浏览器强制暗色模式，我们自己处理颜色主题 -->
+    <!-- 声明网站支持亮色和暗色模式，由网站自己控制 -->
     <meta name="color-scheme" content="light dark">
+    <!-- 阻止移动端浏览器（如OPPO/小米/华为）强制暗色模式 -->
+    <meta name="nightmode" content="disable">
+    <meta name="force-rendering" content="webkit">
+    <meta name="renderer" content="webkit">
     
     <!-- 静态CSS资源 -->
     <!-- 以下CSS已改为按需加载：highlight.min.css, katex.min.css -->
@@ -16,6 +20,68 @@
     <!-- SEO_META_PLACEHOLDER -->
 </head>
 <body>
+<!-- 阻止移动端浏览器（如OPPO/小米/华为）强制暗色模式，与前台保持一致 -->
+<script>
+(function blockForcedDarkMode() {
+    try {
+        var style = document.createElement('style');
+        style.id = 'block-forced-dark';
+        // 注意：不能用 * 选择器清 filter，后台的灰色模式依赖 html.gray-mode 的 grayscale
+        style.textContent =
+            'html:not(.gray-mode) { ' +
+                '-webkit-filter: none !important; ' +
+                'filter: none !important; ' +
+            '}' +
+            'body { ' +
+                '-webkit-filter: none !important; ' +
+                'filter: none !important; ' +
+            '}' +
+            '@media (prefers-color-scheme: dark) {' +
+                'html:not(.dark-mode) {' +
+                    'background-color: #fff !important;' +
+                '}' +
+                'html:not(.dark-mode) body {' +
+                    'background-color: transparent !important;' +
+                '}' +
+            '}';
+
+        if (document.head) {
+            document.head.insertBefore(style, document.head.firstChild);
+        } else {
+            document.addEventListener('DOMContentLoaded', function () {
+                document.head.insertBefore(style, document.head.firstChild);
+            });
+        }
+
+        if (window.MutationObserver) {
+            var observer = new MutationObserver(function (mutations) {
+                mutations.forEach(function (mutation) {
+                    if (mutation.type === 'attributes' && mutation.attributeName === 'style') {
+                        var target = mutation.target;
+                        // 灰色模式是主动设置的 grayscale，不能误清
+                        if (target.classList && target.classList.contains('gray-mode')) return;
+                        var computedStyle = window.getComputedStyle(target);
+                        var filter = computedStyle.filter || computedStyle.webkitFilter;
+
+                        if (filter && filter !== 'none' && filter.indexOf('invert') !== -1) {
+                            target.style.setProperty('-webkit-filter', 'none', 'important');
+                            target.style.setProperty('filter', 'none', 'important');
+                        }
+                    }
+                });
+            });
+
+            observer.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] });
+            document.addEventListener('DOMContentLoaded', function () {
+                observer.observe(document.body, { attributes: true, attributeFilter: ['style'] });
+            });
+        }
+    } catch (e) {
+        // 静默处理
+    }
+})();
+</script>
+
 <!-- 快速设置标题，减少闪烁 -->
 <script>
 (function() {
@@ -48,6 +114,8 @@
         if (userTheme === 'dark' || (userTheme !== 'light' && prefersDark)) {
             document.documentElement.classList.add('dark-mode');
             document.body.classList.add('dark-mode');
+            // 显式告知浏览器本页是暗色主题，避免它再叠加一层强制暗色
+            document.documentElement.style.colorScheme = 'dark';
             
             // 立即设置CSS变量，避免闪烁
             var root = document.documentElement;
@@ -68,6 +136,9 @@
             root.style.setProperty("--inputBackground", "#383838");
             root.style.setProperty("--secondaryText", "#B0B0B0");
             root.style.setProperty("--card-bg-rgb", "39, 39, 39");
+        } else {
+            // 亮色模式：显式声明 light，系统处于暗色时浏览器也不应把本页反色
+            document.documentElement.style.colorScheme = 'light';
         }
     } catch (e) {
         // 静默处理错误

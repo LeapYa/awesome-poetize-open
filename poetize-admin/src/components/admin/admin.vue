@@ -421,6 +421,8 @@
           // 暗色模式：添加 dark-mode 类到 body 和 html（与前台一致）
           document.body.classList.add('dark-mode');
           root.classList.add('dark-mode');
+          // 同步 color-scheme，避免浏览器再按系统偏好叠加强制暗色
+          root.style.colorScheme = 'dark';
           Object.keys(darkVars).forEach((key) => {
             root.style.setProperty(key, darkVars[key]);
           });
@@ -428,6 +430,8 @@
           // 亮色模式：移除 dark-mode 类与内联暗色变量（回退到 color.css 的 :root 默认值）
           document.body.classList.remove('dark-mode');
           root.classList.remove('dark-mode');
+          // 显式声明 light：系统是暗色时手机浏览器也不应把后台反色
+          root.style.colorScheme = 'light';
           Object.keys(darkVars).forEach((key) => {
             root.style.removeProperty(key);
           });

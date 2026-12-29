@@ -1,0 +1,24 @@
+diff --git a/src/event/quic/ngx_event_quic_migration.c b/src/event/quic/ngx_event_quic_migration.c
+index be8ff22aa9..623f00354c 100644
+--- a/src/event/quic/ngx_event_quic_migration.c
++++ b/src/event/quic/ngx_event_quic_migration.c
+@@ -196,7 +196,9 @@ ngx_quic_handle_path_response_frame(ngx_connection_t *c,
+ 
+     path->validated = 1;
+ 
+-    ngx_quic_set_connection_path(c, path);
++    if (path == qc->path) {
++        ngx_quic_set_connection_path(c, path);
++    }
+ 
+     if (path->mtu_unvalidated) {
+         path->mtu_unvalidated = 0;
+@@ -821,6 +823,8 @@ ngx_quic_expire_path_validation(ngx_connection_t *c, ngx_quic_path_t *path)
+         qc->path = bkp;
+         qc->path->tag = NGX_QUIC_PATH_ACTIVE;
+ 
++        ngx_quic_set_connection_path(c, qc->path);
++
+         ngx_log_error(NGX_LOG_INFO, c->log, 0,
+                       "quic path seq:%uL addr:%V is restored from backup",
+                       qc->path->seqnum, &qc->path->addr_text);

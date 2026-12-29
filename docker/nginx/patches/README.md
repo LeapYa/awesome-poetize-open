@@ -118,6 +118,99 @@ nginx 漏洞链式提权到宿主机 root，含 Docker 逃逸演示。不在 ngi
 `echo 'install sctp /bin/false' > /etc/modprobe.d/disable-sctp.conf`，已加载需 rmmod 或重启；
 容器共享宿主机内核，容器内禁模块无效。
 
+### 五、2026-12-09 批次（1.31.10 + 1.31.11）
+
+1.31.10（2026-11-23）1 条、1.31.11（2026-12-09）6 条，advisories 的 Vulnerable 区间都覆盖 1.29.2，
+1.29.x 已停 backport，本批次逐条判定。清单来源沿用上一批的教训：**advisories 全量 + CHANGES 全量**
+（1.31.11 另有 5 条 Bugfix 与 HTTP/3、resolver 改进），不采用第三方文章。上游 diff 取自
+nginx/nginx 的 `release-1.31.9...release-1.31.11`（30 个提交），存档在仓库根 `nginx-1.31.11-patches/`。
+
+| CVE | 触发前置 | 本项目可达性 | 处理 |
+|---|---|---|---|
+| **CVE-2026-141128**（TLS 1.3 keepalive 连接段错误，1.13.0–1.31.10） | `listen ... ssl` + `ssl_protocols` 含 TLSv1.3 + 连接转入 HTTP keepalive 时仍有挂起的 WANT_WRITE | **是**：两套模板 `ssl_protocols TLSv1.2 TLSv1.3`（default.https.conf:525），客户端 `keepalive_timeout 65`（nginx.conf:193）/ `60s`（模板:42）；单连接未认证即可打挂一个 worker | **已打补丁** |
+| CVE-2026-137663（丢弃请求体期间创建子请求 UAF，0.8.21–1.31.10） | 需要能创建子请求的模块：ssi / addition / auth_request / mirror / `ngx.location.capture` | 否：这些指令与 `ngx.location.capture` 均为 0；`error_page` 是内部重定向，不建子请求 | 不打 |
+| CVE-2026-141132（`underscores_in_headers` + FastCGI/SCGI/uwsgi 缓冲区溢出，1.23.0–1.31.10） | `underscores_in_headers on` 且代理到 fastcgi/scgi/uwsgi 后端 | 否：三类后端指令 0，且未开启 `underscores_in_headers`（默认 off） | 不打 |
+| CVE-2026-141133（`$document_root` 泄露未初始化内存，0.7.44–1.31.10） | `root`/`alias` 用可能含空字符的变量，且把 `$document_root` 输出给客户端 | 否：全仓无 `$document_root`；唯一的变量 alias（`/static/articleFile/$article_file_path`）前缀是字面量，值来自 URI 捕获（URI 里的空字符会被 nginx 直接拒绝） | 不打 |
+| CVE-2026-141135（HTTP/3 + OCSP stapling / `ssl_ocsp` UAF，1.25.0–1.31.10） | `http3 on` 且启用 `ssl_stapling` 或 `ssl_ocsp` | 否：两处显式 `ssl_stapling off`（default.https.conf:25/549），无 `ssl_ocsp`、无 `ssl_verify_client` | 不打 |
+| CVE-2026-141138（mp4 截断 atom 堆溢出，1.21.4–1.31.10） | `mp4` 指令（`ngx_http_mp4()` 只做一件事：把 `clcf->handler` 换成 `ngx_http_mp4_handler`，没有它就走默认静态 handler，moov atom 不会被解析） | **当前不可达**：模板只有 `location ~* \.mp4$ { add_header Content-Type video/mp4; }`，没有 `mp4;` 指令；全仓（含 `.history` 快照与文档）也搜不到该指令。但**资源面真实存在**（`/assets/` 前端产物、`/static/articleFile/` 用户上传都在出 mp4，模块也随镜像编入），前置只差一行 | **已打补丁（防御性，见下）** |
+| CVE-2026-132779（`ssl_early_data` 过度 CPU，1.21.4–1.31.9） | `ssl_early_data on` | 否：0 处 | 不打 |
+
+**CVE-2026-141138 为什么按防御性纳入**：它和其他“不可达就不打”的条目不一样——资源面已经真实存在
+（`/assets/` 前端产物与 `/static/articleFile/` 用户上传都在出 mp4），模块已随镜像编入，前置条件只差一行 `mp4;`。
+视频 location 的注释写着“特殊处理视频文件，支持流式传输”，将来为做伪流式（拖进度条）而加 `mp4;` 的可能性不低；
+一旦加上，攻击者上传一个构造过的 mp4 就能触发堆溢出。补丁只改 `ngx_http_mp4_read_atom()` 一处
+（读下一个 atom 头前先校验它是否落在父 atom 内），单文件、零 fuzz、模块当前根本不参与请求处理，
+回归风险为零，所以按规矩 7 的“内存安全”口径纳入，而不是等它变成可达再补。
+
+**非 CVE 但本项目可达的 HTTP/3 修复（本批次一并打上）**。我们开着 `listen 443 quic` + `http3 on`，
+这四条都是客户端可触发或直接影响可用性的缺陷，属于"配置可达"口径：
+
+| 上游 commit | 内容 | 为什么打 |
+|---|---|---|
+| fa2a49a47d3f | 零长度 CID 的客户端发 NEW_CONNECTION_ID 必须按 PROTOCOL_VIOLATION 拒绝（RFC 9000 19.15） | 客户端可发；与下一条同属零长度 CID 系列，一起打才不会留下半套状态 |
+| ffb1810fd8ad | 零长度客户端 CID 应在所有 path 共用且永不 retire（问题出现在 1.25.0） | Chrome / OpenSSL / msquic 客户端在 NAT rebinding 或换端口后，所有包被丢（`no available client ids for new path`）直到 idle timeout，直接影响我们 HTTP/3 可用性 |
+| c9486339df9d | 包处理期间被 retire 的 path 不得再使用 | NEW_CONNECTION_ID retire 掉当前 path 的 CID 后 `pkt->path` 指向 free list，同一数据报里后续 PATH_CHALLENGE 会在已释放 path 上应答 —— 内存安全，远程可触发 |
+| 75f572494059 | transport parameter ID 被截断成 16 位 | 攻击者可用大 ID 的低 16 位冒充永久段（0x00–0x3f）已知 ID，让 nginx 误解参数 |
+
+**未采纳的 1.31.10 / 1.31.11 改动**（记录原因，将来配置变化时重判）：
+
+| 上游 commit | 内容 | 为什么不打 |
+|---|---|---|
+| 46ee78a0800a | HTTP/2 INITIAL_WINDOW_SIZE 超限应按连接错误（RFC 9113 6.9.2） | 仅协议一致性，无内存安全影响；且 1.29.2 该处结构已分叉（局部 `window_delta` 对上游的 `h2c->state.window_delta`），需手写错误码，违反规矩 3 |
+| a364c8366b5b | send chain 回调校验缓冲区尺寸 | 防御性加固，需要过滤器产出畸形 buffer 才触发，当前无具体可达路径；体量 10KB、动 7 个文件 |
+| 2c84628229bd / a12a232e6472 | `send_chain()` 无进展时不再重投事件（100% CPU 忙等） | 公告前置分别是 `ssl_early_data` 与后端 SSL 连接，我们都没有；补丁可零 fuzz 应用，需要兜底时可加 |
+| 69b110d53ab9 / d59c45e95365 | 空 `root` 与未初始化路径字节 | 我们的 `root` 全是字面量，变量 alias 前缀非空，`$document_root` 未使用 |
+| 5856b2b3b687 / cae53f32b0d6 / 2402d2f96d48 / 9788bab51f3b | resolver 名称长度限制与有符号溢出 | `resolver 127.0.0.11` 存在，但没有任何请求派生名字喂入（无变量主机 proxy_pass、无 upstream `resolve`、无 `ssl_ocsp`） |
+| 6d81cb7c629b | QUIC 握手错误码被覆盖 | 只影响回给客户端的错误码，不影响安全 |
+| e76b6746c92d | QUIC 备份 path 地址更新 | 问题出现在 1.31.0，1.29.2 不受影响 |
+| 0e0c6edd9059 | `$ssl_curve` 在无会话时 `SSL_get_negotiated_group()` | 仅 OpenSSL < 3.5；镜像链 3.5.6 |
+| dcc3bb25a44a | mail Auth-Wait 期间 `worker_shutdown_timeout` | 无 mail 块 |
+
+补丁 ↔ 上游 commit ↔ 分叉评估（规矩 3 要求分叉文件单独评估）：
+
+| 补丁文件 | 上游 commit | 1.29.2 分叉评估 |
+|---|---|---|
+| CVE-2026-141128-tls13-keepalive-handler.patch | 3a78ba90e976 | **分叉**：上游 12 个 hunk 有 4 个在 1.29.2 上 FAILED（`ngx_ssl_handle_recv` 的 WANT_READ 恢复点、`ngx_ssl_sendfile` 的 3 个）。1.29.2 的 12 个 saved handler 站点与上游一一对应，只是上下文不同，已按上游语义重生成精确 diff（12 hunk，零 fuzz）。落点核对：恢复点改为“仅当当前 handler 仍是 `ngx_ssl_write_handler` / `ngx_ssl_read_handler` 才恢复”，替换点改为“当前 handler 不是 `ngx_ssl_*_handler` 就替换”；与 nginx-1.31.11 源码的 12 处逐字一致 |
+| CVE-2026-141138-mp4-truncated-atom.patch | 2ca0dc15151a | 上下文逐字节一致，零 fuzz、无行偏移。落点：`ngx_http_mp4_read_atom()` 在读 atom 头前校验剩余长度，moov 末尾残留 1–3 字节时不再把后续数据读进缓冲区覆盖已解析的 atom |
+| QUIC-2026-1-reject-new-connection-id-zero-length.patch | fa2a49a47d3f | 上下文一致（行偏移 +1），零 fuzz |
+| QUIC-2026-2-share-zero-length-cid-across-paths.patch | ffb1810fd8ad | 上下文一致（connid.c 行偏移 -13），零 fuzz |
+| QUIC-2026-3-skip-retired-path-uaf.patch | c9486339df9d | 上下文一致（migration.c 行偏移 -1），零 fuzz；与 QUIC-2026-2 同改 `ngx_quic_free_path`，**必须在其后应用**，靠文件名序号保证 |
+| QUIC-2026-4-transport-param-id-64bit.patch | 75f572494059 | 上下文逐字节一致，零 fuzz |
+
+命名说明：这四条没有 CVE 编号，所以用 `QUIC-2026-<序号>-<slug>.patch`，序号即上游依赖序
+（fa2a49a47d3f → ffb1810fd8ad → c9486339df9d 的 blob 链）。Dockerfile 的补丁循环是
+`for p in /tmp/patches/*.patch` 的文件名序，**改名会改变应用顺序，删改文件名必须重新验证**。
+
+验证（2026-12-29，本机 Windows，GNU patch 2.7.6）：
+
+- 存量 7 条 + 新增 6 条按 Dockerfile 文件名序，在全新 `bundle/nginx-1.29.2` 副本上
+  `patch -p1 -F0 --no-backup-if-mismatch` 全部 exit 0，**零 fuzz**（49975 与两条 QUIC 仅有行偏移，
+  mp4 与 141128 零偏移）。
+- 141128 重做版应用后与预期文件逐字节相同；最终树 12 处 handler 判定齐全，无 `.rej` / `.orig` 残留。
+- mp4 补丁的针对性对照（最小配置 `location / { mp4; }` + 请求带 `?start=0`，打补丁镜像 vs 原版基础镜像）：
+  构造 `ftyp + mdat + moov`（moov 数据区末尾留 2 字节残留）两种样本，打补丁版在读 atom 头之前就报
+  `mp4 atom is truncated` 并返回 500；未打补丁版越过父 atom 继续读，直到文件尾才报 `mp4 file truncated`
+  —— 正是上游描述的“把 moov 之后的数据读进缓冲区、覆盖已解析 atom”那条路径。两者 worker 都存活
+  （最小样本里没有已解析 atom 可覆盖，所以没有复现崩溃，验证的是“越界读被拦住”而非完整 PoC）。
+  另注：`ngx_http_mp4_read_moov_atom()` 在「moov 位于 mdat 之前且客户端请求整个文件」时会直接
+  `NGX_DECLINED` 原样发文件，因此触发还要求 moov 在 mdat 之后（未做 faststart 的常见布局）或请求带
+  `start` / `end` 范围；参数由攻击者自带，这不构成缓解。二进制层面也已确认：新镜像的 `sbin/nginx`
+  含 `mp4 atom is truncated`，基础镜像不含。
+- ABI：6 条新补丁都不新增结构体字段、不动 `ngx_http_request_t`（141128 只改函数体；QUIC 三条改
+  `ngx_quic_path_t` 的 `cid` 语义与一个静态函数形参宽度；141138 只改 mp4 模块内部函数），
+  brotli 阶段按 Dockerfile 既有逻辑应用同一份 `patches/*.patch`，布局一致。
+- 容器编译与冒烟（2026-12-29，本机 Docker Desktop，完整构建 5m44s）：`nginx-patch` 阶段重编成功，
+  brotli 两个 `.so` 时间戳为构建当日；`nginx -V` 与基础镜像逐项一致，仅缺 geoip / image_filter / xslt
+  三个从未 `load_module` 的动态模块（文档既有例外）；`openresty -t` 对渲染后的 HTTP 与 HTTPS 两套模板
+  均 `test is successful`（需 `--add-host poetize-java:127.0.0.1`，并把模板里的 `example.com` 占位符换掉——
+  仓库原样模板会因 `valid_referers ... server_names ... example.com` 与同 server 的 `server_name example.com`
+  撞车而报 `conflicting parameter "example.com"`，这是模板占位符问题，与补丁无关）；
+  运行时冒烟：TLS 1.3 + keepalive 同连接复用两次请求均 200，POST 200KB body 后复用连接无卡死，
+  `Accept-Encoding: br` 返回 `Content-Encoding: br`（证明 brotli 与新二进制 ABI 兼容），
+  HTTP/2（curl 容器 `--http2`）返回 `ver=2` 200，QUIC/UDP 8443 监听正常、error.log 无 quic/Lua 报错、
+  worker 全程存活。**HTTP/3 客户端冒烟未做**（本机 curl 不支持 `--http3`），QUIC 四条补丁只验证到
+  编译、配置与监听层。
+
 ### 判定所依据的配置实测（三个配置文件合计）
 
 此前将正则 map 记为 0 处不准确：`nginx.conf` 有访客 IP、日志筛选等正则 map，两套站点模板也有 `$label_id`、`$is_api_request` 等正则 map。CVE-2026-42533 的配置级规避在模板：article/sort 的 `$1`、`$2` 先单独 `set` 到普通变量，再与 map 输出变量组合；当前表达式没有先引用数字捕获、再触发 map 覆盖捕获的用法。后续修改这类表达式必须重新复核。
@@ -147,6 +240,15 @@ mail 块 / auth_http                  0
 stream 块                            0     ← 123640 / 120967 的前置
 ssl_protocols                        2     ← 两套模板均为 TLSv1.2 TLSv1.3（118899 前置）
 resolver                             1     ← nginx.conf:88，Docker DNS，无请求派生名字喂入
+ssl_early_data                       0     ← 132779 前置
+underscores_in_headers               0     ← 141132 前置（默认 off）
+fastcgi_pass / scgi_pass / uwsgi_pass 0    ← 141132 前置
+$document_root                       0     ← 141133 的泄露通道
+ssl_stapling on                      0     ← 两处显式 off（default.https.conf:25/549），141135 前置
+ssl_ocsp / ssl_verify_client         0     ← 141135 前置
+mp4 指令                             0     ← 只有 add_header Content-Type video/mp4；mp4 资源真实存在（/assets/、/static/articleFile/ 用户上传），141138 按防御性打
+子请求来源（ssi / addition / auth_request / mirror / ngx.location.capture）  0  ← 137663 前置
+keepalive_timeout（客户端）           2     ← nginx.conf:193 与模板:42，141128 前置
 ```
 
 ## 结论一句话
@@ -158,11 +260,26 @@ resolver                             1     ← nginx.conf:88，Docker DNS，无�
 **118899**（TLS 1.3 请求体死循环，major，v5.2.22 补）、**125283**（alias + try_files 越界，v5.2.22 补）；
 123634 / 113425 / 123640 / 120967 在当前配置不可达，120993 不影响 1.29.2，判定与分叉评估见第四节。
 
+2026-12-09 批次（1.31.10 一条 + 1.31.11 六条）命中一条：**CVE-2026-141128**（TLS 1.3 keepalive 段错误），
+另加四条无 CVE 编号但配置可达的 HTTP/3 修复（零长度 CID 两条、retire path 的内存安全一条、
+transport parameter ID 截断一条），以及一条防御性补丁 **CVE-2026-141138**（mp4，当前无 `mp4;` 指令不可达，
+但 mp4 资源与用户上传面真实存在、前置只差一行），均已打补丁；137663 / 141132 / 141133 / 141135 / 132779
+在当前配置不可达，未采纳的 1.31.11 Bugfix 清单与原因见第五节。
+
+**“等价 1.31.11” 的口径**：指“配置可达的 CVE + 可达的内存安全/可用性缺陷”全部回补，不等于逐字节等价。
+1.31.9 起还有两条 `Change:` 加固（拒绝没有冒号的头行、拒绝 chunked 请求体框架开销过大）和一批
+Bugfix 未纳入本目录；它们不是 CVE，也未在当前配置下判定为可达，需要时按第五节的未采纳表单独评估。
+
 **注意**：本文件第一版把 2026-11-18 批次记成 5 条，只审了 RCE 链、漏了 118899 与 125283，
 v5.2.21 因此少打两个补丁，v5.2.22 修正。漏洞清单以 nginx.org 公告页为准，第三方文章只作线索。
 
 **注意**：这个结论绑定当前配置。若将来去掉 map 相关数字捕获的 `set` 隔离、开启 `ssi` / `slice` / `aio`、
 改用 gRPC 上游，或把 `ssl_session_tickets` 打开，对应的 CVE 前置条件可能成立，必须重新评估。
+第五节新增的触发条件同理：开启 `ssl_early_data` 或 `underscores_in_headers`、引入 fastcgi / scgi / uwsgi 后端、
+在 `root` / `alias` 里用变量并把 `$document_root` 输出给客户端、打开 `ssl_stapling` 或 `ssl_ocsp`、
+启用 `mp4` 指令、引入会创建子请求的模块（ssi / addition / auth_request / mirror / `ngx.location.capture`），
+分别要重判 132779 / 141132 / 141133 / 141135 / 141138 / 137663；`resolver` 一旦有请求派生名字喂入
+（变量主机 proxy_pass、upstream `resolve`、`ssl_ocsp`），还要重判那四条 resolver 修复。
 
 ## 为什么 CVE-2026-49975 会被审计漏掉
 
@@ -255,6 +372,75 @@ grep -c NGX_QUIC_OPENSSL_COMPAT objs/Makefile   # 期望 0
    conf/template 的实际指令为准，不能只看 load_module；
 6. 审计输入是三份材料合起来：advisories 全量、CHANGES 全量（Security 与 Feature 都要过，
    CVE-2026-49975 就是只看 advisories 漏掉的）、HTTP/2 生态的跨软件披露（oss-security）。
+7. 没有 CVE 编号的修复，只有在“当前配置可达，且属于内存安全或直接可用性”时才纳入，
+   并在判定表里与 CVE 分开标注口径（第五节的四条 QUIC 修复即此例）。有 CVE 编号但当前不可达、
+   而**资源面已存在且前置只差一行指令**的内存安全漏洞同样纳入，标注为“当前不可达 + 防御性”
+   （CVE-2026-141138 即此例：mp4 资源与上传面都在，缺的是 `mp4;`）。
+8. **补丁文件名就是应用顺序**（Dockerfile 是 `for p in /tmp/patches/*.patch`）。多条补丁改同一个函数时，
+   必须把依赖序固化进文件名（`QUIC-2026-1/2/3` 即上游 blob 链顺序），改名或删文件后要重新做全量 `-F0` 验证。
+
+## OpenResty 自带模块审计（2026-12-29）
+
+本节回答“OpenResty 本身有没有需要打补丁的 bug”。结论：**没有必须打的**，但有两条值得知道的可达项。
+
+基线与最新对照：
+
+| 组件 | 我们的 1.29.2.5 bundle | OpenResty 1.31.9.1（2026-11-23） | 上游最新 |
+|---|---|---|---|
+| nginx | 1.29.2（backport 到 1.31.1） | 1.31.9 | 1.31.11 |
+| lua-nginx-module | 0.10.31rc2 | 0.10.32rc8 | v0.10.32rc9 |
+| lua-resty-core | 0.1.34rc2 | 0.1.35rc3 | — |
+| lua-resty-lock | 0.09 | 0.10 | — |
+| LuaJIT | 2.1-20260415 | 2.1-20261117 | — |
+| lua-resty-openssl | 1.7.1 | 1.10.0 | — |
+| encrypted-session | 0.09 | 0.11 | — |
+
+**截至 2026-12-29，OpenResty 还没有发布包含 nginx 1.31.10 / 1.31.11 修复的版本**（最新 1.31.9.1 = nginx 1.31.9），
+所以“升级 OpenResty”这条路拿不到本批 CVE，仍然只能自行回补。
+
+判定依据（我们 Lua 的真实用法）：`rewrite_by_lua_file` ×5、`access_by_lua_file` ×2、
+`init_worker_by_lua_block`、`log_by_lua_block`；resty.redis（cosocket + `set_keepalive` 连接池）、cjson.safe、bit、
+ngx.errlog、ngx.shared（只用 add / get / set）、`ngx.timer.every`（仅 init_worker）、`ngx.re`（2 处）、
+`ngx.header.content_type`、`ngx.exit` / `ngx.redirect`。**没有用到**：ngx.ctx、ngx.thread、coroutine、
+`ngx.location.capture`、receiveuntil、shdict 的 push / pop / llen / ttl、sslhandshake、ngx.pipe、setoption、
+set_serialized_session、balancer_by_lua、ssl_*_by_lua、lua_ssl_key_log、`ngx.req.read_body`。
+
+lua-nginx-module 0.10.31rc2 → v0.10.32rc9 共 106 个提交，其中与崩溃 / 安全相关且需要判定的：
+
+| 上游 commit | 内容 | 本项目可达性 | 处理 |
+|---|---|---|---|
+| a7733460bc | 构建默认 `host:port` 池 key 时消耗了持有 host 字符串的栈引用，LuaJIT GC 可能在 connect 期间释放该串（ASan UAF） | **是**：`red:connect(host, port)` 走默认池；我们的 bundle 确认是旧写法（`ngx_http_lua_socket_tcp.c:1137-1141`） | 4 行，可评估回补（见下） |
+| e19743f3e5 | 请求体被拒或经输出过滤器终结时，error_page 内部 / 命名 location 重定向会清掉 `r->ctx`，旧上下文上挂起的 cosocket / light thread / timer 可能对 NULL 或新 ctx 恢复 → worker 崩溃、响应体损坏、“http request count is zero” | **触发面存在**：我们有 `error_page 404 = @handle_404`、`error_page 403 = @handle_403` 等命名 location，rewrite / access 阶段有 Redis cosocket | 不建议回补：18 个文件 / 84KB，跨 106 个提交 |
+| db3283df0c / 9661d95b5c | 同一周期释放多个池槽位时排队连接不会全部恢复（突发下排队超时而槽位空闲）；排队连接的槽位归属 | **是**：三个 Lua 都用 `set_keepalive` 连接池 | 可用性问题；前者 5KB，后者 110KB |
+| c686ddb6f2 | exdata2 的 coctx 可能是请求池分配的陈旧值，timer 保留的协程会解引用已销毁请求的上下文 | 大概率否：timer 只在 init_worker 创建，不持请求 ctx | 不打 |
+| 5079ce71b1 | shdict push / pop / llen 在解锁后读 `sd->value_len`（竞态） | 否：只用 add / get / set | 不打 |
+| 85db24ed9e | shdict FFI store / incr 的键 > 65535 字节被静默截断，随后按截断长度定位 value | 否：键是 IP / 事件名 | 不打 |
+| 9745bf7e0e | `shdict:ttl()` 在过期瞬间返回 0 / not found | 否：不调 ttl() | 不打 |
+| 673c8dda1a | PCRE（非 PCRE2）编译路径在 `pcre_fullinfo()` 失败后仍返回 NGX_OK | 否：镜像链 pcre2，PCRE1 分支不参与编译 | 不打 |
+| 48d5628442 / 20acb75174 / 63ee6e1eb0 | receiveuntil 相关 SIGSEGV / UAF / keepalive 恢复 | 否：不用 receiveuntil | 不打 |
+| 7222e1a112 | 请求 socket 取消后恢复客户端中断监控（87KB） | 否：不用 `ngx.req.socket` | 不打 |
+| fc90cf4e0a | `ssl_client_hello_by_lua` / `ssl_certificate_by_lua` 下 QUIC 连接可能被 drain 释放 | 否：不用这些阶段 | 不打 |
+| 9c61e3da00 | 伪造 OCSP 响应可绕过签名者校验 | 否：无 OCSP | 不打 |
+| 56edb20fb6 / 4e2fa11318 | verify_client 出错时客户端 CA 名单 double-free / `ssl.set_serialized_session` 栈溢出 | 否 | 不打 |
+| 57cfdc3546 / 43c620962d | 子进程继承无关请求的管道 fd / TLS key-log 文件权限 | 否：不用 ngx.pipe、lua_ssl_key_log | 不打 |
+| f4183362ba | ssl_*_by_lua 系列加固 | 否 | 不打 |
+| 09b8fe9280 / 583f0f4454 | Lua 子请求相关 | 否：不建子请求 | 不打 |
+| 74645841ce / 4070709747 / 84cc201565 | ngx.ctx 泄漏 / 过滤器截断 Lua ctx / `ngx.flush` 缓冲回收 | 否：不用 ngx.ctx 与过滤器阶段 | 不打 |
+| c299fcf48a / 7d189b3948 / ef9ac4dfab / 62d9257fba / 52e974282e | balancer_by_lua 系列 | 否 | 不打 |
+| 6f90f226d6 | 覆盖从上游复制的响应头失败 | 大概率否：我们只对自身 403 设 Content-Type | 不打 |
+| LuaJIT 20260415 → 20261117 | FFI 数组初始化边界、位运算转换错误、64 位指针符号扩展、JIT 转换与存储代码生成 | 理论适用（我们用 `bit`、跑 JIT），但定点回补需要重编 LuaJIT | 不打 |
+
+回补可行性（若要打 a7733460bc）：`nginx-patch` 阶段的 configure 带 `--add-module=../ngx_lua-0.10.31rc2`，
+所以模块源码可以打补丁；但现有循环是 `cd bundle/nginx-1.29.2` 后 `patch -p1`，**GNU patch 拒绝带 `..` 的路径**
+（实测报 `can't find file to patch`），因此模块补丁需要单独一个循环（`patch -p1 -d ..`，cwd 回到 `bundle/`）或独立子目录。
+brotli 阶段不需要模块补丁，但它的循环会遍历同一目录，改动要一并回归。
+
+两条可选路径（需要决策，未擅自实施）：
+
+1. 只回补 a7733460bc（4 行 UAF）。风险最低，覆盖面也最小。
+2. 把 ngx_lua + lua-resty-core 一起升到 0.10.32rc8 / 0.1.35rc3。等同于动基线，需要完整回归，
+   而且仍然拿不到 nginx 1.31.11 的 CVE 修复；`encrypted-session` v0.11 还会让旧 session token 全部失效
+   （新 token 用新随机 IV + HMAC-SHA256），升级前必须公告。
 
 ## 动态模块必须用 OpenResty 源码编译
 

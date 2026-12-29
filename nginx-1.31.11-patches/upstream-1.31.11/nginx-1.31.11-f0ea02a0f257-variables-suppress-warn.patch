@@ -1,0 +1,14 @@
+diff --git a/src/http/ngx_http_variables.c b/src/http/ngx_http_variables.c
+index 4e63dc7e03..e41dc20bc9 100644
+--- a/src/http/ngx_http_variables.c
++++ b/src/http/ngx_http_variables.c
+@@ -942,9 +942,7 @@ ngx_http_variable_unknown_header(ngx_http_request_t *r,
+     ngx_table_elt_t  *header, *h, **ph;
+ 
+     ph = &h;
+-#if (NGX_SUPPRESS_WARN)
+     len = 0;
+-#endif
+ 
+     header = part->elts;
+ 

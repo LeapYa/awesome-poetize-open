@@ -1,0 +1,16 @@
+diff --git a/src/core/ngx_resolver.c b/src/core/ngx_resolver.c
+index 9d788eea96..dc5863360f 100644
+--- a/src/core/ngx_resolver.c
++++ b/src/core/ngx_resolver.c
+@@ -4044,6 +4044,11 @@ ngx_resolver_copy(ngx_resolver_t *r, ngx_str_t *name, u_char *buf, u_char *src,
+         n = *p++;
+ 
+         if (n == 0) {
++            if (len > 254) {
++                err = "too long name in DNS response";
++                goto invalid;
++            }
++
+             goto done;
+         }
+ 

@@ -1,0 +1,13 @@
+diff --git a/src/http/ngx_http_core_module.c b/src/http/ngx_http_core_module.c
+index 30ae6e0ec8..85cf3aea1e 100644
+--- a/src/http/ngx_http_core_module.c
++++ b/src/http/ngx_http_core_module.c
+@@ -2029,6 +2029,8 @@ ngx_http_map_uri_to_path(ngx_http_request_t *r, ngx_str_t *path,
+             return NULL;
+         }
+ 
++        path->data[path->len - reserved] = '\0';
++
+         if (ngx_get_full_name(r->pool, (ngx_str_t *) &ngx_cycle->prefix, path)
+             != NGX_OK)
+         {

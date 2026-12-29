@@ -1,0 +1,31 @@
+diff --git a/src/event/quic/ngx_event_quic_connid.c b/src/event/quic/ngx_event_quic_connid.c
+index aac4f761c7..11d814fee2 100644
+--- a/src/event/quic/ngx_event_quic_connid.c
++++ b/src/event/quic/ngx_event_quic_connid.c
+@@ -344,7 +344,8 @@ ngx_quic_next_client_id(ngx_connection_t *c)
+     {
+         cid = ngx_queue_data(q, ngx_quic_client_id_t, queue);
+ 
+-        if (!cid->used) {
++        if (!cid->used || cid->len == 0) {
++            /* a zero-length client id is used on all paths */
+             return cid;
+         }
+     }
+diff --git a/src/event/quic/ngx_event_quic_migration.c b/src/event/quic/ngx_event_quic_migration.c
+index bbb105142f..e111ad4745 100644
+--- a/src/event/quic/ngx_event_quic_migration.c
++++ b/src/event/quic/ngx_event_quic_migration.c
+@@ -416,9 +416,10 @@ ngx_quic_free_path(ngx_connection_t *c, ngx_quic_path_t *path)
+ 
+     /*
+      * invalidate CID that is no longer usable for any other path;
+-     * this also requests new CIDs from client
++     * this also requests new CIDs from client;
++     * a zero-length CID is used on all paths and cannot be retired
+      */
+-    if (path->cid) {
++    if (path->cid && path->cid->len) {
+         if (ngx_quic_free_client_id(c, path->cid) != NGX_OK) {
+             return NGX_ERROR;
+         }
